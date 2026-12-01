@@ -155,7 +155,7 @@ function plist(ps, grouped) {
 }
 const wireProducts = root => root.querySelectorAll('[data-s]').forEach(b => (b.onclick = () => (location.hash = '#/p/' + b.dataset.s)));
 function showResults(list, q, rs) {
-  list.innerHTML = rs.length ? rs.map((r, i) => { const { f } = fileById(r.f); return `<button class="row" data-i="${i}"><div><b>${esc(f.title)} — صفحه ${fa(r.p)}</b><div class="snip">${snippet(r, q)}</div></div></button>`; }).join('') : `<div class="empty">نتیجه‌ای برای «${esc(q)}» پیدا نشد.</div>`;
+  list.innerHTML = rs.length ? rs.map((r, i) => { const { p, f } = fileById(r.f); return `<button class="row" data-i="${i}"><div><b>${esc(p.title)} · ${esc(f.title)} — صفحه ${fa(r.p)}</b><div class="snip">${snippet(r, q)}</div></div></button>`; }).join('') : `<div class="empty">نتیجه‌ای برای «${esc(q)}» پیدا نشد.</div>`;
   list.querySelectorAll('[data-i]').forEach(b => (b.onclick = () => { const r = rs[b.dataset.i]; location.hash = `#/r/${enc(r.f)}?p=${r.p}&q=${encodeURIComponent(q)}`; }));
 }
 function attachSearch(inp, list, restore) {

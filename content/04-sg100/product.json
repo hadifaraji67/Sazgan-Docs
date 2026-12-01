@@ -2,5 +2,8 @@
   "title": "پمپ تزریق سرنگ SG100",
   "group": "پمپ تزریق",
   "summary": "",
-  "titles": {}
+  "titles": {
+    "sg100-quick-card.pdf": "کارت راهنمای سریع",
+    "sg100-user-manual-A2.pdf": "راهنمای جامع کاربر (نسخه A2)"
+  }
 }
