@@ -4,6 +4,7 @@ pdfjs.GlobalWorkerOptions.workerSrc = './lib/pdf.worker.min.mjs';
 
 const $ = s => document.querySelector(s);
 const app = $('#app');
+document.head.insertAdjacentHTML('beforeend', '<style>#pages{overflow-x:auto;direction:ltr}.pg{gap:6px}.pg .zb{width:34px;height:30px;font-size:22px;line-height:1;color:#fff;background:#ffffff26;border-radius:8px}</style>');
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const enc = id => id.split('/').map(encodeURIComponent).join('/');
 const store = { get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
@@ -216,12 +217,13 @@ async function reader(id, params) {
   const { f } = meta;
   screen(`${bar(f.title, true, `<button class="ib" id="fb" aria-label="جستجو در فایل">${ic('search')}</button><button class="ib" id="bm" aria-label="نشانک">${ic('book')}</button><button class="ib" id="sv" aria-label="ذخیره">${ic('save')}</button><button class="ib" id="sh" aria-label="ارسال">${ic('share')}</button>`, 'nob rd')}
   <div class="find" id="find"><input id="fq" type="search" placeholder="جستجو در این فایل"><small id="fc"></small><button class="mini" id="fp">قبلی</button><button class="mini" id="fn">بعدی</button></div>
-  <div id="pages"></div><div class="pg"><input id="pn" type="number" min="1" max="${f.pages}" inputmode="numeric"><span>از ${fa(f.pages)}</span></div>`);
+  <div id="pages"></div><div class="pg"><button class="zb" id="zo" aria-label="کوچک‌نمایی">−</button><input id="pn" type="number" min="1" max="${f.pages}" inputmode="numeric"><span>از ${fa(f.pages)}</span><button class="zb" id="zi" aria-label="بزرگ‌نمایی">+</button></div>`);
   $('#sv').onclick = () => saveFile(id); $('#sh').onclick = () => shareFile(id);
 
   const doc = await pdfjs.getDocument({ url: 'files/' + enc(id) }).promise;
   const base = (await doc.getPage(1)).getViewport({ scale: 1 });
-  const box = $('#pages'), width = Math.min(window.innerWidth - 16, 900), scale = width / base.width;
+  const box = $('#pages'), fitW = Math.min(window.innerWidth - 16, 900), ZOOMS = [1, 1.5, 2, 3], ratio = {};
+  let zi = 0, width = fitW, scale = width / base.width;
   let q = params.get('q') || '', hits = [], cur = -1, curPage = 1;
   const nodes = [];
   for (let p = 1; p <= doc.numPages; p++) {
@@ -232,22 +234,27 @@ async function reader(id, params) {
   const rendered = new Set();
   async function render(d) {
     const n = +d.dataset.p; if (rendered.has(n)) return; rendered.add(n);
-    const page = await doc.getPage(n), vp = page.getViewport({ scale });
-    d.style.height = Math.round(vp.height) + 'px';
-    const dpr = Math.min(window.devicePixelRatio || 1, 2), cv = document.createElement('canvas');
+    const tok = (d._tok = (d._tok || 0) + 1), sc = scale;
+    const page = await doc.getPage(n), vp = page.getViewport({ scale: sc });
+    if (d._tok !== tok) return;
+    ratio[n] = vp.height / vp.width; d.style.height = Math.round(vp.height) + 'px';
+    const dpr = Math.min(window.devicePixelRatio || 1, 3, 3200 / vp.width), cv = document.createElement('canvas');
     cv.width = Math.floor(vp.width * dpr); cv.height = Math.floor(vp.height * dpr); d.appendChild(cv);
     await page.render({ canvasContext: cv.getContext('2d'), viewport: vp, transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : null }).promise;
+    if (d._tok !== tok) return;
     const tl = document.createElement('div'); tl.className = 'textLayer';
-    tl.style.setProperty('--scale-factor', scale); tl.style.setProperty('--total-scale-factor', scale); d.appendChild(tl);
+    tl.style.setProperty('--scale-factor', sc); tl.style.setProperty('--total-scale-factor', sc); d.appendChild(tl);
     await new pdfjs.TextLayer({ textContentSource: page.streamTextContent(), container: tl, viewport: vp }).render();
+    if (d._tok !== tok) return;
     mark(d);
   }
+  const release = d => { d._tok = (d._tok || 0) + 1; d.innerHTML = ''; rendered.delete(+d.dataset.p); };
   const mark = d => { const ts = terms(q); d.querySelectorAll('.textLayer span').forEach(s => s.classList.toggle('hit', !!ts.length && ts.some(t => norm(s.textContent).n.includes(t)))); };
-  const io = new IntersectionObserver(es => es.forEach(e => e.isIntersecting && render(e.target)), { rootMargin: '800px 0px' });
+  const io = new IntersectionObserver(es => es.forEach(e => (e.isIntersecting ? render(e.target) : rendered.has(+e.target.dataset.p) && release(e.target))), { rootMargin: '1200px 0px' });
   nodes.forEach(n => io.observe(n));
 
   const pn = $('#pn'); let raf;
-  const go = (n, smooth) => { n = Math.max(1, Math.min(doc.numPages, n)); nodes[n - 1].scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'start' }); };
+  const go = (n, smooth) => { n = Math.max(1, Math.min(doc.numPages, n)); nodes[n - 1].scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'start', inline: 'start' }); };
   const bmOn = () => jget('bm', []).some(b => b.id === id && b.p === curPage);
   const syncBm = () => $('#bm')?.classList.toggle('on', bmOn());
   window.onscroll = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(() => {
@@ -255,6 +262,15 @@ async function reader(id, params) {
     curPage = c; if (document.activeElement !== pn) pn.value = c; store.set('pg:' + id, c); syncBm();
     const rc = jget('recent', []).filter(x => x.id !== id); rc.unshift({ id, p: c }); jset('recent', rc.slice(0, 5)); }); };
   pn.onchange = () => go(+pn.value, true);
+  const applyZoom = () => {
+    width = fitW * ZOOMS[zi]; scale = width / base.width;
+    nodes.forEach(d => { d.style.width = width + 'px'; d.style.height = Math.round((ratio[+d.dataset.p] || base.height / base.width) * width) + 'px'; release(d); });
+    go(curPage);
+    requestAnimationFrame(() => nodes.forEach(d => { const r = d.getBoundingClientRect(); if (r.bottom > -1200 && r.top < window.innerHeight + 1200) render(d); }));
+    toast('بزرگ‌نمایی ' + fa(Math.round(ZOOMS[zi] * 100)) + '٪');
+  };
+  $('#zi').onclick = () => { if (zi < ZOOMS.length - 1) { zi++; applyZoom(); } };
+  $('#zo').onclick = () => { if (zi > 0) { zi--; applyZoom(); } };
   $('#bm').onclick = () => { let b = jget('bm', []); if (bmOn()) { b = b.filter(x => !(x.id === id && x.p === curPage)); toast('نشانک حذف شد'); } else { b.unshift({ id, p: curPage }); toast('نشانک صفحه ' + fa(curPage) + ' ذخیره شد'); } jset('bm', b); syncBm(); };
 
   const fq = $('#fq'), fc = $('#fc');
