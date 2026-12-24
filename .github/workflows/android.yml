@@ -2,61 +2,122 @@ name: Build APK
 on:
   push:
     branches: [main]
-    paths-ignore: ['README.md']
   workflow_dispatch:
 permissions:
   contents: write
 concurrency:
-  group: build
-  cancel-in-progress: true
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
   apk:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
-        with: { node-version: 22, cache: npm }
+        with:
+          node-version: 22
+          cache: npm
       - uses: actions/setup-java@v4
-        with: { distribution: temurin, java-version: 17 }
+        with:
+          distribution: temurin
+          java-version: 17
 
-      - name: Version (from VERSION file + run number)
+      - name: Set version
+        shell: bash
         run: |
+          set -euo pipefail
           VER=$(tr -d ' \n\r' < VERSION)
-          echo "APP_VERSION=$VER" >> $GITHUB_ENV
-          echo "APP_BUILD=${{ github.run_number }}" >> $GITHUB_ENV
-          echo "APK_NAME=sazgan-guides-v$VER-b${{ github.run_number }}.apk" >> $GITHUB_ENV
+          echo "APP_VERSION=$VER" >> "$GITHUB_ENV"
+          echo "APP_BUILD=${{ github.run_number }}" >> "$GITHUB_ENV"
+          echo "APK_NAME=SAZGAN-Guides-v$VER.apk" >> "$GITHUB_ENV"
 
-      - run: npm install --no-audit --no-fund
-      - run: node scripts/build.mjs
+      - name: Install PDF optimizer
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ghostscript
+
+      - name: Install Node dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Build offline content (safe PDF optimization)
+        env:
+          PDF_OPTIMIZE: '1'
+        run: node scripts/build.mjs
+
       - name: Add Android project
         run: test -d android || npx cap add android
+
+      - name: Apply app icon (SAZGAN, design L2)
+        run: |
+          cp -r resources/android/mipmap-* android/app/src/main/res/
+          rm -f android/app/src/main/res/mipmap-*/ic_launcher*.webp
+
       - name: Apply version to Android
         run: |
           sed -i "s/versionCode [0-9]*/versionCode $APP_BUILD/; s/versionName \".*\"/versionName \"$APP_VERSION\"/" android/app/build.gradle
           grep -E "versionCode|versionName" android/app/build.gradle
-      - run: npx cap sync android
 
-      - name: Build APK (signed release if keystore secrets exist, else debug)
-        working-directory: android
+      - name: Sync Capacitor
+        run: npx cap sync android
+
+      - name: Allow installing downloaded updates
+        run: |
+          M=android/app/src/main/AndroidManifest.xml
+          grep -q REQUEST_INSTALL_PACKAGES "$M" || sed -i 's#<application#<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\n    <application#' "$M"
+          grep -n "INSTALL_PACKAGES" "$M"
+
+      - name: Validate release signing secrets
+        shell: bash
         env:
           KS: ${{ secrets.KEYSTORE_BASE64 }}
           KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASS: ${{ secrets.KEY_PASSWORD }}
         run: |
+          set -euo pipefail
+          for name in KS KS_PASS KEY_ALIAS KEY_PASS; do
+            if [ -z "${!name:-}" ]; then
+              echo "ERROR: required GitHub Actions secret is missing: $name"
+              exit 1
+            fi
+          done
+          KS=$(printf '%s' "$KS" | tr -d '[:space:]')
+          printf '%s' "$KS" | base64 --decode > "$RUNNER_TEMP/release.jks"
+          test -s "$RUNNER_TEMP/release.jks"
+          keytool -list -keystore "$RUNNER_TEMP/release.jks" -storepass "$KS_PASS" -alias "$KEY_ALIAS" >/dev/null
+          echo "KEYSTORE_PATH=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+
+      - name: Build signed Release APK
+        working-directory: android
+        env:
+          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
           chmod +x gradlew
-          if [ -n "$KS" ]; then
-            echo "$KS" | base64 -d > "$RUNNER_TEMP/release.jks"
-            ./gradlew assembleRelease \
-              -Pandroid.injected.signing.store.file="$RUNNER_TEMP/release.jks" \
-              -Pandroid.injected.signing.store.password="$KS_PASS" \
-              -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
-              -Pandroid.injected.signing.key.password="$KEY_PASS"
-            cp app/build/outputs/apk/release/app-release.apk "../$APK_NAME"
-          else
-            ./gradlew assembleDebug
-            cp app/build/outputs/apk/debug/app-debug.apk "../$APK_NAME"
-          fi
+          ./gradlew --no-daemon assembleRelease \
+            -Pandroid.injected.signing.store.file="$KEYSTORE_PATH" \
+            -Pandroid.injected.signing.store.password="$KS_PASS" \
+            -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
+            -Pandroid.injected.signing.key.password="$KEY_PASS"
+          cp app/build/outputs/apk/release/app-release.apk "../$APK_NAME"
+
+      - name: Verify APK alignment and signature
+        shell: bash
+        run: |
+          set -euo pipefail
+          BUILD_TOOLS=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
+          test -n "$BUILD_TOOLS"
+          "$BUILD_TOOLS/zipalign" -c -v 4 "$APK_NAME"
+          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$APK_NAME"
+          ls -lh "$APK_NAME"
+
+      - name: Upload APK to Drive (optional)
+        continue-on-error: true
+        env:
+          APP_UPLOAD_KEY: ${{ secrets.APP_UPLOAD_KEY }}
+        run: python3 tools/push_apk.py "$APK_NAME" "$APP_VERSION"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -66,8 +127,8 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v${{ env.APP_VERSION }}-b${{ github.run_number }}
-          name: راهنمای سازگان ${{ env.APP_VERSION }} (ساخت ${{ github.run_number }})
+          tag_name: v${{ env.APP_VERSION }}
+          name: راهنمای سازگان ${{ env.APP_VERSION }}
           files: ${{ env.APK_NAME }}
           generate_release_notes: true
           make_latest: true
