@@ -48,9 +48,18 @@ jobs:
         run: test -d android || npx cap add android
 
       - name: Apply app icon (SAZGAN, design L2)
+        shell: bash
         run: |
-          cp -r resources/android/mipmap-* android/app/src/main/res/
-          rm -f android/app/src/main/res/mipmap-*/ic_launcher*.webp
+          set -euo pipefail
+          shopt -s nullglob
+          icon_dirs=(resources/android/mipmap-*/)
+          if (( ${#icon_dirs[@]} > 0 )); then
+            cp -r "${icon_dirs[@]}" android/app/src/main/res/
+            rm -f android/app/src/main/res/mipmap-*/ic_launcher*.webp
+            echo "Custom SAZGAN launcher icons applied."
+          else
+            echo "::warning::resources/android/mipmap-* not found; keeping the default Capacitor launcher icons."
+          fi
 
       - name: Apply version to Android
         run: |
