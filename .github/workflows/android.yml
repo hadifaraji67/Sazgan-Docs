@@ -1,7 +1,7 @@
 name: Build APK
 on:
   push:
-    branches: [main]
+    branches: [main, fix/pdf-offline-optimization]
   workflow_dispatch:
 permissions:
   contents: write
@@ -29,7 +29,7 @@ jobs:
           VER=$(tr -d ' \n\r' < VERSION)
           echo "APP_VERSION=$VER" >> "$GITHUB_ENV"
           echo "APP_BUILD=${{ github.run_number }}" >> "$GITHUB_ENV"
-          echo "APK_NAME=SAZGAN-Guides-v$VER.apk" >> "$GITHUB_ENV"
+          echo "APK_NAME=SAZGAN-Guides-v$VER-debug.apk" >> "$GITHUB_ENV"
 
       - name: Install PDF optimizer
         run: |
@@ -75,42 +75,13 @@ jobs:
           grep -q REQUEST_INSTALL_PACKAGES "$M" || sed -i 's#<application#<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\n    <application#' "$M"
           grep -n "INSTALL_PACKAGES" "$M"
 
-      - name: Validate release signing secrets
-        shell: bash
-        env:
-          KS: ${{ secrets.KEYSTORE_BASE64 }}
-          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASS: ${{ secrets.KEY_PASSWORD }}
-        run: |
-          set -euo pipefail
-          for name in KS KS_PASS KEY_ALIAS KEY_PASS; do
-            if [ -z "${!name:-}" ]; then
-              echo "ERROR: required GitHub Actions secret is missing: $name"
-              exit 1
-            fi
-          done
-          KS=$(printf '%s' "$KS" | tr -d '[:space:]')
-          printf '%s' "$KS" | base64 --decode > "$RUNNER_TEMP/release.jks"
-          test -s "$RUNNER_TEMP/release.jks"
-          keytool -list -keystore "$RUNNER_TEMP/release.jks" -storepass "$KS_PASS" -alias "$KEY_ALIAS" >/dev/null
-          echo "KEYSTORE_PATH=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
-
-      - name: Build signed Release APK
+      - name: Build Debug APK
         working-directory: android
-        env:
-          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASS: ${{ secrets.KEY_PASSWORD }}
         run: |
           set -euo pipefail
           chmod +x gradlew
-          ./gradlew --no-daemon assembleRelease \
-            -Pandroid.injected.signing.store.file="$KEYSTORE_PATH" \
-            -Pandroid.injected.signing.store.password="$KS_PASS" \
-            -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
-            -Pandroid.injected.signing.key.password="$KEY_PASS"
-          cp app/build/outputs/apk/release/app-release.apk "../$APK_NAME"
+          ./gradlew --no-daemon assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk "../$APK_NAME"
 
       - name: Verify APK alignment and signature
         shell: bash
@@ -130,14 +101,5 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: sazgan-guides-apk
+          name: sazgan-guides-debug-apk
           path: ${{ env.APK_NAME }}
-
-      - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: v${{ env.APP_VERSION }}
-          name: راهنمای سازگان ${{ env.APP_VERSION }}
-          files: ${{ env.APK_NAME }}
-          generate_release_notes: true
-          make_latest: true
